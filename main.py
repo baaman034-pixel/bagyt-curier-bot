@@ -1,17 +1,17 @@
 import os
 import json
-import uuid
 from datetime import datetime
 from flask import Flask, request
 import telebot
 from telebot import types
 
-# ===== НАСТРОЙКИ - ПОМЕНЯЙ ТУТ =====
-TOKEN = "8788810287:AAHCZGDldoz8UgHauKugfxS6JUatfZX-MkU"
-ADMIN_ID = 8444325868  # твой Telegram ID, узнай у @userinfobot
-PRICE = 250  # каждый заказ по 250 сом
+# ===== БЕЗОПАСНО: НИЧЕГО СЕКРЕТНОГО В КОДЕ НЕТ =====
+# Токен и ID берутся только из Render -> Environment
+TOKEN = os.environ.get("TOKEN")
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
+PRICE = 250
 COURIERS = ["Бекжан", "Мавлюдин"]
-# ===================================
+# ===================================================
 
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
@@ -27,30 +27,25 @@ def save_orders(orders):
     with open(ORDERS_FILE, "w", encoding="utf-8") as f:
         json.dump(orders, f, ensure_ascii=False, indent=2)
 
-# Временный словарь: фото -> заказ
 temp = {}
 
-# ===== 1. СТАРТ =====
 @bot.message_handler(commands=['start'])
 def start(m):
-    bot.send_message(m.chat.id, "🚀 JETLINE EXPRESS\n\nОтправь фото бумажки заказа, я добавлю его и дам ссылку для клиента.")
+    bot.send_message(m.chat.id, "🚀 JETLINE EXPRESS\n\nОтправь фото бумажки заказа.")
 
-# ===== 2. ФОТО БУМАЖКИ =====
 @bot.message_handler(content_types=['photo'])
 def photo(m):
     if m.chat.id != ADMIN_ID:
         bot.send_message(m.chat.id, "Ты не админ ❌")
         return
     photo_id = m.photo[-1].file_id
-    order_id = str(len(load_orders()) + 1)  # номер заказа 1,2,3...
+    order_id = str(len(load_orders()) + 1)
     temp[m.chat.id] = {"photo": photo_id, "id": order_id}
-
     kb = types.InlineKeyboardMarkup()
     for c in COURIERS:
         kb.add(types.InlineKeyboardButton(f"🛵 {c}", callback_data=f"courier_{c}"))
     bot.send_message(m.chat.id, f"📦 Заказ №{order_id} принят.\nВыбери курьера:", reply_markup=kb)
 
-# ===== 3. ВЫБОР КУРЬЕРА =====
 @bot.callback_query_handler(func=lambda c: c.data.startswith("courier_"))
 def choose_courier(c):
     courier = c.data.replace("courier_", "")
@@ -68,9 +63,7 @@ def choose_courier(c):
     orders.append(new_order)
     save_orders(orders)
 
-    # ССЫЛКА ДЛЯ КЛИЕНТА - как у Марс Экспресс
-    # ПОМЕНЯЙ АДРЕС НА СВОЙ RENDER АДРЕС!
-    base_url = os.environ.get("RENDER_EXTERNAL_URL", "https://ТВОЙ-БОТ.onrender.com")
+    base_url = os.environ.get("RENDER_EXTERNAL_URL", "https://jetline.onrender.com")
     link = f"{base_url}/track?id={new_order['id']}"
 
     kb = types.InlineKeyboardMarkup()
@@ -81,9 +74,8 @@ def choose_courier(c):
     bot.send_photo(c.message.chat.id, data["photo"],
         caption=f"📦 Заказ №{new_order['id']}\nКурьер: {courier}\nСтатус: В пути 🛵\nСумма: {PRICE} сом",
         reply_markup=kb)
-    bot.send_message(c.message.chat.id, f"🔗 Ссылка для клиента:\n{link}\n\nОтправь её клиенту в WhatsApp 👆")
+    bot.send_message(c.message.chat.id, f"🔗 Ссылка для клиента:\n{link}")
 
-# ===== 4. ИЗМЕНЕНИЕ СТАТУСА =====
 @bot.callback_query_handler(func=lambda c: c.data.startswith("status_"))
 def change_status(c):
     _, status, order_id = c.data.split("_", 2)
@@ -99,13 +91,11 @@ def change_status(c):
             bot.answer_callback_query(c.id, f"Статус: {status}")
             return
 
-# ===== 5. ОТЧЁТ =====
 @bot.message_handler(commands=['report'])
 def report(m):
     orders = load_orders()
     text = "📊 ОТЧЕТ JETLINE\n\n"
     total_money = 0
-    total_orders = len(orders)
     for courier in COURIERS:
         my = [o for o in orders if o["courier"] == courier]
         vykup = len([o for o in my if o["status"] == "Выкуп"])
@@ -113,16 +103,15 @@ def report(m):
         voz = len([o for o in my if o["status"] == "Возврат"])
         money = vykup * PRICE
         total_money += money
-        text += f"{courier}: {len(my)} зак.\nВыкуп: {vykup} | Не выкуп: {ne} | Возврат: {voz}\nДеньги: {vykup} x {PRICE} = {money} сом\n\n"
-    text += f"ИТОГО: {total_orders} заказов\nИТОГО ДЕНЕГ: {total_money} сом"
+        text += f"{courier}: {len(my)} зак.\nВыкуп: {vykup} | Не выкуп: {ne} | Возврат: {voz}\nДеньги: {money} сом\n\n"
+    text += f"ИТОГО: {len(orders)} заказов\nИТОГО ДЕНЕГ: {total_money} сом"
     bot.send_message(m.chat.id, text)
 
 @bot.message_handler(commands=['clear'])
 def clear(m):
     save_orders([])
-    bot.send_message(m.chat.id, "🗑️ Все заказы очищены. Новый день!")
+    bot.send_message(m.chat.id, "🗑️ Все очищено. Новый день!")
 
-# ===== 6. СТРАНИЦА ОТСЛЕЖИВАНИЯ - КАК У МАРСА =====
 @app.route('/track')
 def track():
     order_id = request.args.get('id')
@@ -134,9 +123,9 @@ def track():
             return f"""
             <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
             <style>body{{font-family:sans-serif;text-align:center;padding:20px;background:#f5f5f5}}
-            .box{{background:white;padding:25px;border-radius:15px;max-width:360px;margin:auto;box-shadow:0 2px 10px rgba(0,0,0,0.1)}}
+            .box{{background:white;padding:25px;border-radius:15px;max-width:360px;margin:auto}}
             h1{{color:#ff6600;margin:0}} .status{{font-size:24px;font-weight:bold;margin:18px 0}}
-            .row{{text-align:left;padding:8px 0;border-bottom:1px solid #eee}} .footer{{color:gray;font-size:13px;margin-top:15px}}</style></head>
+            .row{{text-align:left;padding:8px 0;border-bottom:1px solid #eee}}</style></head>
             <body><div class="box">
             <h1>🚀 JETLINE EXPRESS</h1>
             <p>Ваша посылка принята</p>
@@ -145,10 +134,9 @@ def track():
             <div class="row">🛵 Курьер: {o.get('courier')}</div>
             <div class="row">💰 Сумма: {PRICE} сом</div>
             <div class="row">🕒 Дата: {o.get('date')}</div>
-            <div class="footer">Статус обновляется автоматически<br>JETLINE - быстрая доставка в Оше</div>
             </div></body></html>
             """
-    return "<h2 style='text-align:center'>Заказ не найден</h2><p style='text-align:center'>Проверьте ссылку</p>"
+    return "<h2 style='text-align:center'>Заказ не найден</h2>"
 
 @app.route('/')
 def home():
@@ -160,6 +148,4 @@ def webhook():
     return "ok", 200
 
 if __name__ == "__main__":
-    # Для локального запуска
     bot.infinity_polling()
-    # На Render запускается через gunicorn: app:app
