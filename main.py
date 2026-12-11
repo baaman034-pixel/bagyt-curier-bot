@@ -1,27 +1,30 @@
 import os
 import json
+import threading
 from datetime import datetime
 from flask import Flask, request
 import telebot
 from telebot import types
 
-# ===== БЕЗОПАСНО: НИЧЕГО СЕКРЕТНОГО В КОДЕ НЕТ =====
-# Токен и ID берутся только из Render -> Environment
-TOKEN = os.environ.get("TOKEN")
+# ===== БЕЗ ТОКЕНА В КОДЕ - ТОЛЬКО ИЗ RENDER =====
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 PRICE = 250
 COURIERS = ["Бекжан", "Мавлюдин"]
-# ===================================================
+# ================================================
 
-bot = telebot.TeleBot(TOKEN)
+bot = telebot.TeleBot(BOT_TOKEN)
 app = Flask(__name__)
 ORDERS_FILE = "orders.json"
 
 def load_orders():
     if not os.path.exists(ORDERS_FILE):
         return []
-    with open(ORDERS_FILE, "r", encoding="utf-8") as f:
-        return json.load(f)
+    try:
+        with open(ORDERS_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except:
+        return []
 
 def save_orders(orders):
     with open(ORDERS_FILE, "w", encoding="utf-8") as f:
@@ -53,17 +56,11 @@ def choose_courier(c):
     if not data:
         return
     orders = load_orders()
-    new_order = {
-        "id": data["id"],
-        "photo": data["photo"],
-        "courier": courier,
-        "status": "В пути",
-        "date": datetime.now().strftime("%d.%m %H:%M")
-    }
+    new_order = {"id": data["id"], "photo": data["photo"], "courier": courier, "status": "В пути", "date": datetime.now().strftime("%d.%m %H:%M")}
     orders.append(new_order)
     save_orders(orders)
 
-    base_url = os.environ.get("RENDER_EXTERNAL_URL", "https://jetline.onrender.com")
+    base_url = os.environ.get("RENDER_EXTERNAL_URL", "https://bagyt-curier-bot.onrender.com")
     link = f"{base_url}/track?id={new_order['id']}"
 
     kb = types.InlineKeyboardMarkup()
@@ -84,10 +81,8 @@ def change_status(c):
         if o["id"] == order_id:
             o["status"] = status
             save_orders(orders)
-            bot.edit_message_caption(
-                caption=f"📦 Заказ №{order_id}\nКурьер: {o['courier']}\nСтатус: {status}\nСумма: {PRICE} сом",
-                chat_id=c.message.chat.id, message_id=c.message.message_id,
-                reply_markup=c.message.reply_markup)
+            bot.edit_message_caption(caption=f"📦 Заказ №{order_id}\nКурьер: {o['courier']}\nСтатус: {status}\nСумма: {PRICE} сом",
+                chat_id=c.message.chat.id, message_id=c.message.message_id, reply_markup=c.message.reply_markup)
             bot.answer_callback_query(c.id, f"Статус: {status}")
             return
 
@@ -95,16 +90,16 @@ def change_status(c):
 def report(m):
     orders = load_orders()
     text = "📊 ОТЧЕТ JETLINE\n\n"
-    total_money = 0
+    total = 0
     for courier in COURIERS:
         my = [o for o in orders if o["courier"] == courier]
         vykup = len([o for o in my if o["status"] == "Выкуп"])
         ne = len([o for o in my if o["status"] == "Не выкуп"])
         voz = len([o for o in my if o["status"] == "Возврат"])
         money = vykup * PRICE
-        total_money += money
+        total += money
         text += f"{courier}: {len(my)} зак.\nВыкуп: {vykup} | Не выкуп: {ne} | Возврат: {voz}\nДеньги: {money} сом\n\n"
-    text += f"ИТОГО: {len(orders)} заказов\nИТОГО ДЕНЕГ: {total_money} сом"
+    text += f"ИТОГО: {len(orders)} заказов\nИТОГО ДЕНЕГ: {total} сом"
     bot.send_message(m.chat.id, text)
 
 @bot.message_handler(commands=['clear'])
@@ -120,32 +115,29 @@ def track():
         if str(o.get('id')) == str(order_id):
             status = o.get('status', 'В пути')
             emoji = "✅" if status == "Выкуп" else "❌" if status == "Не выкуп" else "↩️" if status == "Возврат" else "🛵"
-            return f"""
-            <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+            return f"""<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
             <style>body{{font-family:sans-serif;text-align:center;padding:20px;background:#f5f5f5}}
             .box{{background:white;padding:25px;border-radius:15px;max-width:360px;margin:auto}}
             h1{{color:#ff6600;margin:0}} .status{{font-size:24px;font-weight:bold;margin:18px 0}}
             .row{{text-align:left;padding:8px 0;border-bottom:1px solid #eee}}</style></head>
-            <body><div class="box">
-            <h1>🚀 JETLINE EXPRESS</h1>
-            <p>Ваша посылка принята</p>
+            <body><div class="box"><h1>🚀 JETLINE EXPRESS</h1><p>Ваша посылка принята</p>
             <div class="status">{emoji} {status}</div>
             <div class="row">📦 Заказ: №{order_id}</div>
             <div class="row">🛵 Курьер: {o.get('courier')}</div>
             <div class="row">💰 Сумма: {PRICE} сом</div>
-            <div class="row">🕒 Дата: {o.get('date')}</div>
-            </div></body></html>
-            """
+            <div class="row">🕒 Дата: {o.get('date')}</div></div></body></html>"""
     return "<h2 style='text-align:center'>Заказ не найден</h2>"
 
 @app.route('/')
 def home():
     return "JETLINE Bot работает ✅"
 
-@app.route(f'/{TOKEN}', methods=['POST'])
-def webhook():
-    bot.process_new_updates([telebot.types.Update.de_json(request.stream.read().decode("utf-8"))])
-    return "ok", 200
+# Flask для ссылки - в отдельном потоке, чтобы не мешать боту
+def run_flask():
+    port = int(os.environ.get("PORT", 10000))
+    app.run(host="0.0.0.0", port=port)
 
 if __name__ == "__main__":
+    threading.Thread(target=run_flask, daemon=True).start()
+    print("Бот запущен, polling...")
     bot.infinity_polling()
